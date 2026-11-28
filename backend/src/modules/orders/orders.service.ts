@@ -95,7 +95,21 @@ export interface OrderLine {
   hqAvailable?: number;
 }
 
+/** Where an order came from Pamusika: the business, and whether its bill was sent back. */
+export interface PamusikaLink {
+  businessId: number;
+  businessName: string;
+  pamusikaOrderId: string;
+  /** NOT_DUE until approved; then PENDING, SENT or FAILED (retried automatically). */
+  billStatus: 'NOT_DUE' | 'PENDING' | 'SENT' | 'FAILED';
+  billTotal: string | null;
+  billError: string | null;
+  billSentAt: Date | null;
+}
+
 export interface Order extends OrderSummary {
+  /** Set when the order came from a Pamusika business; null otherwise. */
+  pamusika: PamusikaLink | null;
   notes: string | null;
   taxAmount: string;
   discountAmount: string;
@@ -370,8 +384,35 @@ export async function getOrder(db: Queryable, scope: AccessScope, id: string): P
     [id],
   );
 
+  const { rows: links } = await db.query<{
+    business_id: number;
+    business_name: string;
+    pamusika_order_id: string;
+    bill_status: PamusikaLink['billStatus'];
+    bill_total: string | null;
+    bill_error: string | null;
+    bill_sent_at: Date | null;
+  }>(
+    `SELECT business_id, business_name, pamusika_order_id, bill_status, bill_total::text,
+            bill_error, bill_sent_at
+     FROM pamusika_orders WHERE order_id = $1`,
+    [id],
+  );
+  const link = links[0];
+
   return {
     ...toSummary(row),
+    pamusika: link
+      ? {
+          businessId: link.business_id,
+          businessName: link.business_name,
+          pamusikaOrderId: link.pamusika_order_id,
+          billStatus: link.bill_status,
+          billTotal: link.bill_total,
+          billError: link.bill_error,
+          billSentAt: link.bill_sent_at,
+        }
+      : null,
     notes: row.notes,
     taxAmount: row.tax_amount,
     discountAmount: row.discount_amount,
@@ -590,6 +631,55 @@ export async function createOrder(
     throw error;
   }
   return { order: await getOrder(pool, scope, id), replayed: false };
+}
+
+/**
+ * Creates an order that is submitted at once (in the caller's transaction): used for orders
+ * that arrive from another system, such as Pamusika, where nobody drafts them.
+ */
+export async function createSubmittedOrderIn(
+  client: pg.PoolClient,
+  input: {
+    organisationId: string;
+    notes: string | null;
+    lines: OrderLineInput[];
+    idempotencyKey: string;
+  },
+  actor: PublicUser,
+  settings: { currency: string; today: string },
+): Promise<{ id: string; orderNumber: string }> {
+  const { rows } = await client.query<{ id: string; order_number: string }>(
+    `INSERT INTO orders (organisation_id, order_date, requested_by, currency, notes,
+                         idempotency_key)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING id, order_number`,
+    [
+      input.organisationId,
+      settings.today,
+      actor.id,
+      settings.currency,
+      input.notes,
+      input.idempotencyKey,
+    ],
+  );
+  const created = rows[0] as { id: string; order_number: string };
+  await writeLines(client, created.id, input.lines);
+  await recordStatus(client, created.id, null, 'DRAFT', actor, null);
+  await client.query(
+    `UPDATE orders SET status = 'SUBMITTED', submitted_by = $2, submitted_at = now()
+     WHERE id = $1`,
+    [created.id, actor.id],
+  );
+  await recordStatus(client, created.id, 'DRAFT', 'SUBMITTED', actor, null);
+  await recordAudit(client, {
+    actorUserId: actor.id,
+    action: 'order.submitted',
+    entityType: 'order',
+    entityId: created.id,
+    organisationId: input.organisationId,
+    details: { orderNumber: created.order_number, lines: input.lines.length },
+  });
+  return { id: created.id, orderNumber: created.order_number };
 }
 
 /** Replaces a draft's details and lines. */
@@ -865,6 +955,11 @@ export async function approveOrder(
       [id, actor.id, comment, facts.exceptions > 0],
     );
     await recordStatus(client, id, 'UNDER_REVIEW', 'APPROVED', actor, comment);
+    // An order from Pamusika now owes Pamusika its bill (sent right after, and retried).
+    await client.query(
+      `UPDATE pamusika_orders SET bill_status = 'PENDING' WHERE order_id = $1 AND bill_status = 'NOT_DUE'`,
+      [id],
+    );
     await recordAudit(client, {
       actorUserId: actor.id,
       action: 'order.approved',

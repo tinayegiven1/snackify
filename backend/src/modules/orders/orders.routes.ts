@@ -7,6 +7,7 @@ import { businessToday } from '../../utils/dates.js';
 import { moneySchema, optionalText, parseIdParam } from '../../utils/schemas.js';
 import { parseBody } from '../../utils/validation.js';
 import { organisationFor, scopeOf } from '../organisations/access.js';
+import type { PamusikaService } from '../pamusika/pamusika.service.js';
 import { renderOrderPdf, type SheetParty } from './order-pdf.js';
 import {
   approveOrder,
@@ -20,6 +21,7 @@ import {
   startReview,
   submitOrder,
   updateDraft,
+  type Order,
   type OrderInput,
 } from './orders.service.js';
 
@@ -111,12 +113,49 @@ const pricesSchema = z.object({
     .max(MAX_LINES),
 });
 
+/** The order sheet PDF, with the Head Office's details. */
+export async function orderSheetPdf(db: pg.Pool, config: AppConfig, order: Order): Promise<Buffer> {
+  const { rows } = await db.query<{
+    name: string;
+    code: string;
+    address: string | null;
+    contact_phone: string | null;
+    contact_email: string | null;
+    tax_number: string | null;
+  }>(
+    `SELECT name, code, address, contact_phone, contact_email, tax_number
+     FROM organisations WHERE id = hq_organisation_id()`,
+  );
+  const hq = rows[0];
+  const headOffice: SheetParty = hq
+    ? {
+        name: hq.name,
+        code: hq.code,
+        lines: [
+          hq.address,
+          hq.contact_phone,
+          hq.contact_email,
+          hq.tax_number && `Tax number ${hq.tax_number}`,
+        ].filter((line): line is string => Boolean(line)),
+      }
+    : { name: config.business.name, code: 'HQ', lines: [] };
+  return renderOrderPdf(order, headOffice, config.business);
+}
+
+export function sendOrderSheet(res: Response, orderNumber: string, pdf: Buffer): void {
+  res
+    .type('application/pdf')
+    .set('Content-Disposition', `inline; filename="${orderNumber}.pdf"`)
+    .set('Cache-Control', 'no-store')
+    .send(pdf);
+}
+
 /**
  * Subsidiary orders (StockFlow Stage 5). A subsidiary's staff see and change only their own
  * organisation's orders (others answer 404); the Head Office sees all, sets the actual prices
  * and approves or rejects.
  */
-export function ordersRouter(db: pg.Pool, config: AppConfig): Router {
+export function ordersRouter(db: pg.Pool, config: AppConfig, pamusika?: PamusikaService): Router {
   const router = Router();
   router.use(requireAuth(db), requirePermission('order.view'));
   const today = () => businessToday(config.businessTimezone);
@@ -141,36 +180,7 @@ export function ordersRouter(db: pg.Pool, config: AppConfig): Router {
 
   router.get('/:id/pdf', async (req, res) => {
     const order = await getOrder(db, scope(res), orderId(req.params.id));
-    const { rows } = await db.query<{
-      name: string;
-      code: string;
-      address: string | null;
-      contact_phone: string | null;
-      contact_email: string | null;
-      tax_number: string | null;
-    }>(
-      `SELECT name, code, address, contact_phone, contact_email, tax_number
-       FROM organisations WHERE id = hq_organisation_id()`,
-    );
-    const hq = rows[0];
-    const headOffice: SheetParty = hq
-      ? {
-          name: hq.name,
-          code: hq.code,
-          lines: [
-            hq.address,
-            hq.contact_phone,
-            hq.contact_email,
-            hq.tax_number && `Tax number ${hq.tax_number}`,
-          ].filter((line): line is string => Boolean(line)),
-        }
-      : { name: config.business.name, code: 'HQ', lines: [] };
-    const pdf = await renderOrderPdf(order, headOffice, config.business);
-    res
-      .type('application/pdf')
-      .set('Content-Disposition', `inline; filename="${order.orderNumber}.pdf"`)
-      .set('Cache-Control', 'no-store')
-      .send(pdf);
+    sendOrderSheet(res, order.orderNumber, await orderSheetPdf(db, config, order));
   });
 
   router.post('/', requirePermission('order.create'), async (req, res) => {
@@ -246,6 +256,12 @@ export function ordersRouter(db: pg.Pool, config: AppConfig): Router {
       getAuth(res).user,
       config.orders,
     );
+    // An order from Pamusika: send its bill now (it is retried later if Pamusika is down).
+    if (order.pamusika && pamusika?.configured) {
+      await pamusika.sendBillNow(order.id).catch(() => false);
+      res.json({ order: await getOrder(db, scope(res), order.id) });
+      return;
+    }
     res.json({ order });
   });
 

@@ -7,6 +7,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../shared/widgets/message_view.dart';
 import '../../organisations/domain/organisation.dart';
+import '../../pamusika/pamusika_screen.dart';
 import '../domain/order_models.dart';
 import 'order_detail_screen.dart';
 import 'order_editor_screen.dart';
@@ -98,6 +99,14 @@ class _OrdersScreenState extends State<OrdersScreen> {
     _load();
   }
 
+  Future<void> _openPamusika() async {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    await Navigator.of(
+      context,
+    ).push<void>(MaterialPageRoute(builder: (_) => PamusikaScreen(services: _services)));
+    if (mounted) _load();
+  }
+
   Future<void> _open(OrderSummary order) async {
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     await Navigator.of(context).push<void>(
@@ -167,6 +176,12 @@ class _OrdersScreenState extends State<OrdersScreen> {
                         _load();
                       },
                     ),
+                  ),
+                if (_services.canPrice)
+                  OutlinedButton.icon(
+                    onPressed: _openPamusika,
+                    icon: const Icon(Icons.storefront_outlined),
+                    label: const Text('From Pamusika'),
                   ),
                 if (_services.seesAll)
                   FilterChip(

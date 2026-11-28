@@ -1,3 +1,4 @@
+import '../../pamusika/pamusika_models.dart';
 import '../../receipts/domain/receipt_models.dart' show PersonRef, Ref;
 
 /// Orders from subsidiaries to the Head Office (StockFlow Stage 5): what the subsidiary
@@ -237,6 +238,7 @@ class SubsidiaryOrder extends OrderSummary {
     required this.lines,
     required this.history,
     required this.changes,
+    this.pamusika,
   });
 
   factory SubsidiaryOrder.fromJson(Map<String, dynamic> json) {
@@ -272,8 +274,12 @@ class SubsidiaryOrder extends OrderSummary {
         for (final change in json['changes'] as List)
           OrderLineChange.fromJson(change as Map<String, dynamic>),
       ],
+      pamusika: PamusikaLink.maybe(json['pamusika']),
     );
   }
+
+  /// Set when the order came from a Pamusika business.
+  final PamusikaLink? pamusika;
 
   final String? notes;
   final PersonRef? submittedBy;

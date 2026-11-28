@@ -442,6 +442,7 @@ class FakeBackend {
     if (path.startsWith('/api/v1/receipts')) return _receipts(request);
     if (path.startsWith('/api/v1/purchases')) return _purchases(request);
     if (path.startsWith('/api/v1/orders')) return _orders(request);
+    if (path.startsWith('/api/v1/pamusika')) return _pamusika(request);
     if (request.method == 'GET' && RegExp(r'^/api/v1/products/[^/]+$').hasMatch(path)) {
       final product = products.where((p) => path.endsWith('/${p['id']}')).firstOrNull;
       return product == null
@@ -1640,6 +1641,191 @@ class FakeBackend {
     return _error(404, 'NOT_FOUND', 'Not found');
   }
 
+  // ------------------------------------------------------------------ Pamusika
+
+  /// Orders Pamusika's businesses placed that wait for products to be matched.
+  final List<Map<String, Object?>> pamusikaWaiting = [];
+
+  /// Orders Pamusika would hand over on the next fetch.
+  final List<Map<String, Object?>> pamusikaInbox = [];
+
+  /// Matched Pamusika names: 'name|unit' (lower case) -> (product id, unit id).
+  final Map<String, (String, String)> pamusikaMatches = {};
+
+  /// Bills Pamusika accepted: (Pamusika order id, total).
+  final List<(String, String)> pamusikaBills = [];
+
+  /// False: Pamusika is unreachable, so fetching fails and bills wait.
+  bool pamusikaOnline = true;
+
+  /// Adds an order from a Pamusika business that Pamusika will hand over on the next fetch.
+  void addPamusikaOrder(String businessName, List<(String, num, String, num?)> items) {
+    pamusikaInbox.add({
+      'pamusikaOrderId': 'pam-${pamusikaInbox.length + pamusikaWaiting.length + 1}',
+      'businessName': businessName,
+      'orderedAt': '2026-11-27T08:00:00Z',
+      'note': null,
+      'items': [
+        for (final (name, qty, unit, price) in items)
+          {'productName': name, 'qty': qty, 'unit': unit, 'recommendedPrice': price},
+      ],
+    });
+  }
+
+  String _pamusikaKey(Map<String, Object?> item) =>
+      '${(item['productName'] as String).toLowerCase()}|${(item['unit'] as String).toLowerCase()}';
+
+  /// Makes Snackify orders from waiting orders whose products are all matched.
+  List<String> _makePamusikaOrders() {
+    final made = <String>[];
+    for (final waiting in [...pamusikaWaiting]) {
+      final items = (waiting['items'] as List).cast<Map<String, Object?>>();
+      if (!items.every((item) => pamusikaMatches.containsKey(_pamusikaKey(item)))) continue;
+      final name = waiting['businessName'] as String;
+      final organisationId =
+          organisations.where((o) => o['name'] == name).firstOrNull?['id'] as String? ??
+          addOrganisation('PAMUSIKA-${organisations.length}', name);
+      final order = addOrder(organisationId, {});
+      order['notes'] = 'From Pamusika: $name.';
+      order['lines'] = [
+        for (final item in items)
+          <String, Object?>{
+            'productId': pamusikaMatches[_pamusikaKey(item)]!.$1,
+            'unitId': pamusikaMatches[_pamusikaKey(item)]!.$2,
+            'requestedQuantity': (item['qty'] as num).ceil(),
+            'expectedUnitPrice': (item['recommendedPrice'] as num?)?.toStringAsFixed(2) ?? '0.00',
+            'maximumUnitPrice':
+                (item['recommendedPrice'] as num?)?.toStringAsFixed(2) ?? '9999999999.99',
+            'actualUnitPrice': null,
+            'notes': 'Pamusika: ${item['qty']} ${item['unit']} ${item['productName']}',
+          },
+      ];
+      order['pamusika'] = <String, Object?>{
+        'businessId': 7,
+        'businessName': name,
+        'pamusikaOrderId': waiting['pamusikaOrderId'],
+        'billStatus': 'NOT_DUE',
+        'billTotal': null,
+        'billError': null,
+        'billSentAt': null,
+      };
+      pamusikaWaiting.remove(waiting);
+      made.add(order['orderNumber'] as String);
+    }
+    return made;
+  }
+
+  /// Sends an approved Pamusika order's bill, as the server does right after approval.
+  void _sendPamusikaBill(Map<String, Object?> order) {
+    final link = order['pamusika'] as Map<String, Object?>?;
+    if (link == null || link['billStatus'] == 'SENT' || order['status'] != 'APPROVED') return;
+    final total = _orderJson(order)['actualTotal'] as String;
+    if (pamusikaOnline) {
+      pamusikaBills.add((link['pamusikaOrderId'] as String, total));
+      link
+        ..['billStatus'] = 'SENT'
+        ..['billTotal'] = total
+        ..['billError'] = null
+        ..['billSentAt'] = '2026-11-28T10:00:00Z';
+    } else {
+      link
+        ..['billStatus'] = 'FAILED'
+        ..['billTotal'] = total
+        ..['billError'] = 'Pamusika could not be reached. Snackify will try again.';
+    }
+  }
+
+  Map<String, Object?> _pamusikaStatus() {
+    final unmatched = <String, Map<String, Object?>>{};
+    for (final waiting in pamusikaWaiting) {
+      for (final item in (waiting['items'] as List).cast<Map<String, Object?>>()) {
+        if (pamusikaMatches.containsKey(_pamusikaKey(item))) continue;
+        final entry = unmatched.putIfAbsent(
+          _pamusikaKey(item),
+          () => {'productName': item['productName'], 'unit': item['unit'], 'orders': 0},
+        );
+        entry['orders'] = (entry['orders'] as int) + 1;
+      }
+    }
+    return {
+      'configured': true,
+      'lastSyncAt': '2026-11-28T09:55:00Z',
+      'lastSyncError': pamusikaOnline
+          ? null
+          : 'Pamusika could not be reached. Snackify will try again.',
+      'waiting': [
+        for (final waiting in pamusikaWaiting)
+          {
+            ...waiting,
+            'items': [
+              for (final item in (waiting['items'] as List).cast<Map<String, Object?>>())
+                {...item, 'matched': pamusikaMatches.containsKey(_pamusikaKey(item))},
+            ],
+          },
+      ],
+      'unmatched': unmatched.values.toList(),
+      'unsentBills': [
+        for (final order in subsidiaryOrders)
+          if (order['pamusika'] case final Map<String, Object?> link
+              when link['billStatus'] == 'PENDING' || link['billStatus'] == 'FAILED')
+            {
+              'orderId': order['id'],
+              'orderNumber': order['orderNumber'],
+              'businessName': link['businessName'],
+              'billStatus': link['billStatus'],
+              'billError': link['billError'],
+            },
+      ],
+    };
+  }
+
+  http.Response _pamusika(http.Request request) {
+    if (!can('order.price') || organisation['type'] != 'HQ') {
+      return _error(403, 'FORBIDDEN', 'Only the Head Office handles orders from Pamusika.');
+    }
+    final segments = request.url.pathSegments; // api, v1, pamusika, ...
+    final route = '${request.method} ${segments.skip(3).join('/')}';
+    final body = request.body.isEmpty
+        ? const <String, dynamic>{}
+        : jsonDecode(request.body) as Map<String, dynamic>;
+    if (route == 'GET ') return _json(200, _pamusikaStatus());
+    if (route == 'POST sync') {
+      if (!pamusikaOnline) {
+        return _error(
+          502,
+          'PAMUSIKA_UNAVAILABLE',
+          'Pamusika could not be reached. Snackify will try again.',
+        );
+      }
+      pamusikaWaiting.addAll(pamusikaInbox);
+      pamusikaInbox.clear();
+      final made = _makePamusikaOrders();
+      subsidiaryOrders.forEach(_sendPamusikaBill);
+      return _json(200, {
+        'result': {'ordersCreated': made},
+        'status': _pamusikaStatus(),
+      });
+    }
+    if (route == 'PUT matches') {
+      pamusikaMatches[_pamusikaKey({'productName': body['productName'], 'unit': body['unit']})] = (
+        body['productId'] as String,
+        body['unitId'] as String,
+      );
+      final made = _makePamusikaOrders();
+      return _json(200, {'ordersCreated': made, 'status': _pamusikaStatus()});
+    }
+    if (request.method == 'POST' && segments.length == 6 && segments[5] == 'send-bill') {
+      final order = subsidiaryOrders.where((o) => o['id'] == segments[4]).firstOrNull;
+      if (order == null || order['pamusika'] == null) {
+        return _error(404, 'ORDER_NOT_FOUND', 'No order has that id.');
+      }
+      final before = pamusikaBills.length;
+      _sendPamusikaBill(order);
+      return _json(200, {'sent': pamusikaBills.length > before, 'order': _orderJson(order)});
+    }
+    return _error(404, 'NOT_FOUND', 'Not found');
+  }
+
   // ------------------------------------------------------------------ Orders
 
   /// Subsidiary orders as the server stores them, oldest first.
@@ -1918,6 +2104,10 @@ class FakeBackend {
           ..['decisionComment'] = body['comment']
           ..['priceExceptionApproved'] = json['priceException'];
         move('APPROVED', body['comment'] as String?);
+        if (order['pamusika'] case final Map<String, Object?> link) {
+          link['billStatus'] = 'PENDING';
+          _sendPamusikaBill(order);
+        }
         return ok(order);
       case 'POST reject':
         if (!can('order.approve') || !headOffice) return forbidden;

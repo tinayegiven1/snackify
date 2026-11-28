@@ -975,6 +975,46 @@ the status and who submitted and decided.
 Audit actions: `order.created`, `order.updated`, `order.submitted`, `order.review_started`,
 `order.prices_set`, `order.approved`, `order.rejected`, `order.cancelled`.
 
+## Orders from Pamusika (`/api/v1/pamusika`)
+
+Pamusika (the groceries app) lets its businesses (Samah Valley, Chiwitsi, …) order through
+Snackify. With `PAMUSIKA_URL`, `PAMUSIKA_ANON_KEY`, `PAMUSIKA_API_KEY` and
+`PAMUSIKA_BUSINESS_ID` set, the server fetches Pamusika's waiting orders every
+`PAMUSIKA_POLL_MINUTES` (default 5):
+
+1. Each Pamusika business becomes a subsidiary the first time it orders (code `PAMUSIKA-<id>`).
+2. Pamusika names products in words. The Head Office matches each name and unit once to a
+   Snackify product and unit (ignoring case and spacing); an order waits until all its products
+   are matched.
+3. The order then becomes a **submitted** order from that subsidiary, requested by the inactive
+   user "Pamusika (automatic)". Each line's expected and maximum price is Pamusika's
+   recommended price (none given: 0.00 and no maximum); a part quantity (2.5) is ordered as a
+   whole unit (3), and the line's notes keep Pamusika's wording. Items for the same product and
+   unit are merged.
+4. The Head Office prices and approves it as usual. Approving sends the cost back to Pamusika
+   (`snackify_fulfill_order`): each item at its line's actual price, Pamusika's quantity, the
+   total (quantity × price, to the cent) and a receipt link. Pamusika then bills the business.
+   If Pamusika is down the bill is retried on every fetch (up to 20 times; then only with
+   "Send bill again").
+
+Orders carry `pamusika` (`null` for others): `businessId`, `businessName`, `pamusikaOrderId`,
+`billStatus` (`NOT_DUE` until approved, then `PENDING`, `SENT` or `FAILED`), `billTotal`,
+`billError`, `billSentAt`. Rejecting such an order is not reported to Pamusika (its API has no
+call for it).
+
+| Method and path | Who | What |
+| --------------- | --- | ---- |
+| `GET /` | `order.price`, Head Office | `configured`, `lastSyncAt`, `lastSyncError`, `waiting` (orders waiting for matches, each item with `matched`), `unmatched` (`productName`, `unit`, `orders`), `unsentBills` |
+| `POST /sync` | `order.price`, Head Office | Fetches now → `{ result: { fetched, added, ordersCreated, billsSent }, status }`. Pamusika unreachable or refusing: **502** `PAMUSIKA_UNAVAILABLE` |
+| `GET /matches` | `order.price`, Head Office | `{ matches }`: every remembered name and unit with its product and unit |
+| `PUT /matches` | `order.price`, Head Office | `{ productName, unit, productId, unitId }` (the unit must be one the product has) → `{ ordersCreated, status }` |
+| `POST /orders/:id/send-bill` | `order.approve`, Head Office | Sends an approved order's bill now → `{ sent, order }`. Not set up: **409** `PAMUSIKA_NOT_SET_UP` |
+| `GET /receipts/:token` | anyone with the link | The order sheet PDF. The 48-character random token is the permission; it is only in the bill sent to Pamusika |
+
+The receipt link is `PUBLIC_URL/api/v1/pamusika/receipts/<token>` (no link when `PUBLIC_URL` is
+unset). Audit actions: `pamusika.business_added`, `pamusika.product_matched`,
+`pamusika.bill_sent`.
+
 ## Customers
 
 There is no separate customers list any more (2026-11-08): the **subsidiary organisations are

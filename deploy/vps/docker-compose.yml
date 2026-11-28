@@ -48,6 +48,14 @@ services:
       WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
       WHATSAPP_TEMPLATE_NAME: ${WHATSAPP_TEMPLATE_NAME:-goods_received_note}
       WHATSAPP_TEMPLATE_LANGUAGE: ${WHATSAPP_TEMPLATE_LANGUAGE:-en}
+      # Orders from Pamusika; empty until set with deploy/vps/set-pamusika.ps1.
+      PAMUSIKA_URL: ${PAMUSIKA_URL:-}
+      PAMUSIKA_ANON_KEY: ${PAMUSIKA_ANON_KEY:-}
+      PAMUSIKA_API_KEY: ${PAMUSIKA_API_KEY:-}
+      PAMUSIKA_BUSINESS_ID: ${PAMUSIKA_BUSINESS_ID:-}
+      PAMUSIKA_POLL_MINUTES: ${PAMUSIKA_POLL_MINUTES:-5}
+      # Receipt links sent to Pamusika point here.
+      PUBLIC_URL: https://${SNACKIFY_DOMAIN}
     volumes:
       - attachments:/data/attachments
     # Only nginx on this server reaches it.

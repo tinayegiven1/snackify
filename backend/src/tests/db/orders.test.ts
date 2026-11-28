@@ -112,7 +112,14 @@ beforeEach(async () => {
   );
   for (const unit of rows) units[unit.code] = unit.id;
 });
-afterAll(() => pools.close());
+afterAll(async () => {
+  // The test role would otherwise show up in other files' role lists.
+  await resetDatabase(pools.owner);
+  await pools.owner.query(`
+    DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE code = 'hq_order_clerk');
+    DELETE FROM roles WHERE code = 'hq_order_clerk';`);
+  await pools.close();
+});
 
 describe('order totals', () => {
   it('are exact decimals worked out by the server (0.10 x 3 = 0.30)', async () => {

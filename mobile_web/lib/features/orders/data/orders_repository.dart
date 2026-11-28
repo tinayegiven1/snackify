@@ -2,6 +2,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../../../core/network/api_client.dart';
+import '../../pamusika/pamusika_repository.dart';
 import '../domain/order_models.dart';
 
 /// A random id (UUID version 4) for a new order. The form keeps the same one while it is
@@ -22,6 +23,9 @@ class OrdersRepository {
   OrdersRepository(this._api);
 
   final ApiClient _api;
+
+  /// Orders that arrive from Pamusika's businesses.
+  late final pamusika = PamusikaRepository(_api);
 
   static const _base = '/api/v1/orders';
 

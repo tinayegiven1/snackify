@@ -21,6 +21,8 @@ export const testConfig: AppConfig = {
   orders: { allowBackorders: true },
   // Tests that send on WhatsApp pass a fake sender to createApp instead.
   whatsapp: null,
+  // Tests that talk to Pamusika pass a fake client to createApp instead.
+  pamusika: null,
   attachments: {
     storageDir: join(tmpdir(), 'snackify-test-attachments'),
     maxBytes: 64 * 1024,

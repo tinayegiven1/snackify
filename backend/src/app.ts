@@ -14,6 +14,9 @@ import { forecastsRouter } from './modules/forecasts/forecasts.routes.js';
 import { healthRouter, type DatabaseCheck } from './modules/health/health.routes.js';
 import { invoicesRouter } from './modules/invoices/invoices.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
+import { supabasePamusikaClient, type PamusikaClient } from './modules/pamusika/pamusika-client.js';
+import { pamusikaRouter } from './modules/pamusika/pamusika.routes.js';
+import { pamusikaService } from './modules/pamusika/pamusika.service.js';
 import { organisationsRouter } from './modules/organisations/organisations.routes.js';
 import { balancesRouter, paymentsRouter } from './modules/payments/payments.routes.js';
 import { productsRouter } from './modules/products/products.routes.js';
@@ -32,6 +35,8 @@ export interface AppDependencies {
   db: pg.Pool;
   /** Sends on WhatsApp; tests pass a fake. Left out: Meta's API when configured, else nothing. */
   sendWhatsApp?: WhatsAppSender;
+  /** Talks to Pamusika; tests pass a fake. Left out: Pamusika's API when configured, else none. */
+  pamusika?: PamusikaClient;
   checkDatabase: DatabaseCheck;
 }
 
@@ -71,7 +76,15 @@ export function createApp(config: AppConfig, deps: AppDependencies): Express {
     deps.sendWhatsApp ?? (config.whatsapp ? cloudApiSender(config.whatsapp) : null);
   app.use('/api/v1/receipts', receiptsRouter(deps.db, config, sendWhatsApp));
   app.use('/api/v1/purchases', purchasesRouter(deps.db, config));
-  app.use('/api/v1/orders', ordersRouter(deps.db, config));
+  const pamusika = pamusikaService(
+    deps.db,
+    config,
+    deps.pamusika ?? (config.pamusika ? supabasePamusikaClient(config.pamusika) : null),
+  );
+  // The server starts fetching from Pamusika on a timer (server.ts); tests call it directly.
+  app.locals.pamusika = pamusika;
+  app.use('/api/v1/orders', ordersRouter(deps.db, config, pamusika));
+  app.use('/api/v1/pamusika', pamusikaRouter(deps.db, config, pamusika));
   app.use('/api/v1/dispatches', dispatchesRouter(deps.db, config.businessTimezone));
   app.use('/api/v1/invoices', invoicesRouter(deps.db, config));
   app.use('/api/v1/payments', paymentsRouter(deps.db, config));

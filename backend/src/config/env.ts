@@ -48,6 +48,26 @@ export interface AppConfig {
    * null when not set up (nothing is sent, and each note says so).
    */
   whatsapp: WhatsAppConfig | null;
+  /**
+   * Pamusika (the groceries app): its businesses' orders are fetched and turned into Snackify
+   * orders, and approved costs are sent back as their bills; null when not set up.
+   */
+  pamusika: PamusikaConfig | null;
+}
+
+export interface PamusikaConfig {
+  /** Pamusika's Supabase address, e.g. https://abc.supabase.co. */
+  url: string;
+  /** Pamusika's public (anon) Supabase key, sent as apikey and Bearer. */
+  anonKey: string;
+  /** The secret key Pamusika gave Snackify (sent in each call's body). */
+  apiKey: string;
+  /** Snackify's business number in Pamusika. */
+  businessId: number;
+  /** How often to fetch new orders and retry unsent bills. */
+  pollMinutes: number;
+  /** Snackify's public address (e.g. https://snackify.example.org), for receipt links; or null. */
+  publicUrl: string | null;
 }
 
 export interface WhatsAppConfig {
@@ -190,6 +210,42 @@ const envSchema = z.object({
     .trim()
     .regex(/^[a-z]{2,3}(_[A-Z]{2})?$/, 'Must be a language code such as en or en_US')
     .default('en'),
+  PAMUSIKA_URL: z.preprocess(
+    emptyAsUnset,
+    z.url({ error: 'Must be a URL such as https://abc.supabase.co' }).optional(),
+  ),
+  PAMUSIKA_ANON_KEY: z.preprocess(
+    emptyAsUnset,
+    z.string().trim().min(20, 'Too short to be a Supabase key').optional(),
+  ),
+  PAMUSIKA_API_KEY: z.preprocess(
+    emptyAsUnset,
+    z.string().trim().min(8, 'Too short to be an API key').optional(),
+  ),
+  PAMUSIKA_BUSINESS_ID: z.preprocess(
+    emptyAsUnset,
+    z.coerce
+      .number({ error: 'Must be a whole number' })
+      .int('Must be a whole number')
+      .min(1, 'Must be 1 or more')
+      .optional(),
+  ),
+  PAMUSIKA_POLL_MINUTES: z.preprocess(
+    emptyAsUnset,
+    z.coerce
+      .number({ error: 'Must be a whole number of minutes' })
+      .int('Must be a whole number of minutes')
+      .min(1, 'Must be at least 1')
+      .max(1440, 'Must be at most 1440 (a day)')
+      .default(5),
+  ),
+  PUBLIC_URL: z.preprocess(
+    emptyAsUnset,
+    z
+      .url({ error: 'Must be a URL such as https://snackify.example.org' })
+      .transform((url) => url.replace(/\/+$/, ''))
+      .optional(),
+  ),
   WHATSAPP_API_VERSION: z
     .string()
     .trim()
@@ -227,6 +283,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     );
   }
 
+  const pamusikaKeys = {
+    PAMUSIKA_URL: result.data.PAMUSIKA_URL,
+    PAMUSIKA_ANON_KEY: result.data.PAMUSIKA_ANON_KEY,
+    PAMUSIKA_API_KEY: result.data.PAMUSIKA_API_KEY,
+    PAMUSIKA_BUSINESS_ID: result.data.PAMUSIKA_BUSINESS_ID,
+  };
+  const pamusikaSet = Object.values(pamusikaKeys).filter((value) => value !== undefined).length;
+  if (pamusikaSet > 0 && pamusikaSet < 4) {
+    const missing = Object.entries(pamusikaKeys)
+      .filter(([, value]) => value === undefined)
+      .map(([name]) => name);
+    throw new Error(
+      [
+        'Invalid environment configuration:',
+        `  - Pamusika: set PAMUSIKA_URL, PAMUSIKA_ANON_KEY, PAMUSIKA_API_KEY and ` +
+          `PAMUSIKA_BUSINESS_ID, or none of them (missing: ${missing.join(', ')})`,
+      ].join('\n'),
+    );
+  }
+
   return {
     nodeEnv: result.data.NODE_ENV,
     port: result.data.PORT,
@@ -255,6 +331,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
             templateName: result.data.WHATSAPP_TEMPLATE_NAME,
             templateLanguage: result.data.WHATSAPP_TEMPLATE_LANGUAGE,
             apiVersion: result.data.WHATSAPP_API_VERSION,
+          }
+        : null,
+    pamusika:
+      pamusikaSet === 4
+        ? {
+            url: (result.data.PAMUSIKA_URL as string).replace(/\/+$/, ''),
+            anonKey: result.data.PAMUSIKA_ANON_KEY as string,
+            apiKey: result.data.PAMUSIKA_API_KEY as string,
+            businessId: result.data.PAMUSIKA_BUSINESS_ID as number,
+            pollMinutes: result.data.PAMUSIKA_POLL_MINUTES,
+            publicUrl: result.data.PUBLIC_URL ?? null,
           }
         : null,
   };

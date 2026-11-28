@@ -1,6 +1,7 @@
 import { createApp } from './app.js';
 import { loadConfig, loadDotEnv, type AppConfig } from './config/env.js';
 import { createPool, databaseHealthCheck } from './database/pool.js';
+import type { PamusikaService } from './modules/pamusika/pamusika.service.js';
 import { logger } from './utils/logger.js';
 
 loadDotEnv();
@@ -16,6 +17,13 @@ try {
 const pool = createPool(config.databaseUrl);
 const checkDatabase = databaseHealthCheck(pool);
 const app = createApp(config, { db: pool, checkDatabase });
+
+// Fetches Pamusika's orders every few minutes and sends bills that are due.
+const pamusika = app.locals.pamusika as PamusikaService;
+const stopPamusika =
+  config.pamusika && pamusika.configured
+    ? pamusika.startPolling(config.pamusika.pollMinutes)
+    : null;
 
 const server = app.listen(config.port, async (error?: Error) => {
   if (error) {
@@ -41,6 +49,7 @@ const server = app.listen(config.port, async (error?: Error) => {
 
 function shutdown(signal: string): void {
   logger.info('Shutting down', { signal });
+  stopPamusika?.();
   server.close(async () => {
     await pool.end();
     process.exit(0);

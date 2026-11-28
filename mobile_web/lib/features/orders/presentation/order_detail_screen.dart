@@ -4,6 +4,7 @@ import '../../../core/files/pdf_sharer.dart';
 import '../../../core/formatting/dates.dart';
 import '../../../core/network/api_client.dart';
 import '../../../shared/widgets/message_view.dart';
+import '../../pamusika/pamusika_models.dart';
 import '../domain/order_models.dart';
 import 'order_editor_screen.dart';
 import 'order_services.dart';
@@ -208,6 +209,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     await _run(() => _services.orders.reject(order.id, comment), 'Rejected ${order.orderNumber}.');
   }
 
+  Future<void> _sendBill(SubsidiaryOrder order) async {
+    await _run(
+      () => _services.orders.pamusika.sendBill(order.id),
+      'Sent the bill for ${order.orderNumber} to Pamusika.',
+    );
+    // Pamusika refused or was unreachable: the card shows why, not a success message.
+    if (mounted && !(_order?.pamusika?.billSent ?? true)) setState(() => _note = null);
+  }
+
   Future<void> _downloadPdf(SubsidiaryOrder order) async {
     setState(() => _error = null);
     try {
@@ -323,6 +333,16 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     ),
                   ],
                 ),
+                if (order.pamusika case final link?) ...[
+                  const SizedBox(height: 12),
+                  _PamusikaCard(
+                    link: link,
+                    currency: order.currency,
+                    onSendAgain: link.billDue && _services.canDecide && !_busy
+                        ? () => _sendBill(order)
+                        : null,
+                  ),
+                ],
                 if (order.priceException) ...[
                   const SizedBox(height: 12),
                   ErrorBanner(
@@ -605,6 +625,56 @@ class _PricesDialogState extends State<_PricesDialog> {
           child: const Text('Save prices'),
         ),
       ],
+    );
+  }
+}
+
+/// An order from a Pamusika business, and whether its bill went back to Pamusika.
+class _PamusikaCard extends StatelessWidget {
+  const _PamusikaCard({required this.link, required this.currency, required this.onSendAgain});
+
+  final PamusikaLink link;
+  final String currency;
+  final VoidCallback? onSendAgain;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bill = switch (link.billStatus) {
+      'SENT' => 'Bill of $currency ${link.billTotal} sent to Pamusika.',
+      'FAILED' =>
+        'Bill not sent yet: ${link.billError ?? 'Pamusika did not accept it'}. '
+            'Snackify tries again every few minutes.',
+      'PENDING' => 'Sending the bill to Pamusika…',
+      _ => "Once approved, the actual cost is sent to Pamusika as ${link.businessName}'s bill.",
+    };
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            Icon(
+              link.billFailed ? Icons.error_outline : Icons.storefront_outlined,
+              color: link.billFailed ? theme.colorScheme.error : null,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('From Pamusika: ${link.businessName}', style: theme.textTheme.titleSmall),
+                  Text(bill),
+                ],
+              ),
+            ),
+            if (onSendAgain != null) ...[
+              const SizedBox(width: 8),
+              OutlinedButton(onPressed: onSendAgain, child: const Text('Send bill again')),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

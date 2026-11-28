@@ -20,11 +20,36 @@ describe('loadConfig', () => {
       receipts: { stockAvailableBeforeVerification: true },
       orders: { allowBackorders: true },
       whatsapp: null,
+      pamusika: null,
       attachments: {
         storageDir: expect.stringMatching(/storage[\\/]attachments$/),
         maxBytes: 10485760,
       },
     });
+  });
+
+  it('sets up Pamusika only when its address, both keys and the business number are given', () => {
+    const settings = {
+      PAMUSIKA_URL: 'https://example.supabase.co/',
+      PAMUSIKA_ANON_KEY: 'anon-key-for-tests-0123456789',
+      PAMUSIKA_API_KEY: 'secret-key-for-tests',
+      PAMUSIKA_BUSINESS_ID: '36',
+    };
+    expect(
+      loadConfig({ DATABASE_URL, ...settings, PUBLIC_URL: 'https://snackify.test/' }).pamusika,
+    ).toEqual({
+      url: 'https://example.supabase.co',
+      anonKey: settings.PAMUSIKA_ANON_KEY,
+      apiKey: settings.PAMUSIKA_API_KEY,
+      businessId: 36,
+      pollMinutes: 5,
+      publicUrl: 'https://snackify.test',
+    });
+    expect(loadConfig({ DATABASE_URL, PAMUSIKA_API_KEY: '' }).pamusika).toBeNull();
+    const missing = () => loadConfig({ DATABASE_URL, ...settings, PAMUSIKA_BUSINESS_ID: '' });
+    expect(missing).toThrow(/missing: PAMUSIKA_BUSINESS_ID/);
+    // The secret key is never echoed in an error.
+    expect(missing).not.toThrow(settings.PAMUSIKA_API_KEY);
   });
 
   it('sets up WhatsApp only when both the access token and the phone number id are given', () => {

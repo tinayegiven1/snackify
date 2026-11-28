@@ -1,0 +1,300 @@
+import type { Express } from 'express';
+import request from 'supertest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../../app.js';
+import {
+  PamusikaError,
+  parsePamusikaOrders,
+  type PamusikaBill,
+  type PamusikaClient,
+  type PamusikaOrder,
+} from '../../modules/pamusika/pamusika-client.js';
+import { testConfig } from '../test-config.js';
+import {
+  auditEntries,
+  createTestPools,
+  createTestProduct,
+  createTestUser,
+  resetDatabase,
+  signIn,
+} from './db-test-helpers.js';
+
+// Orders from Pamusika become submitted Snackify orders; approved costs go back as bills.
+const pools = createTestPools();
+const PASSWORD = '4826';
+let app: Express;
+const tokens: Record<string, string> = {};
+let oil: string;
+let rice: string;
+const units: Record<string, string> = {};
+
+/** A Pamusika that keeps its orders in memory and records the bills it is sent. */
+class FakePamusika implements PamusikaClient {
+  orders: PamusikaOrder[] = [];
+  bills: PamusikaBill[] = [];
+  down = false;
+  async listOrders() {
+    if (this.down)
+      throw new PamusikaError('Pamusika could not be reached. Snackify will try again.');
+    return this.orders;
+  }
+  async fulfilOrder(bill: PamusikaBill) {
+    if (this.down)
+      throw new PamusikaError('Pamusika could not be reached. Snackify will try again.');
+    this.bills.push(bill);
+    this.orders = this.orders.filter((order) => order.id !== bill.orderId);
+  }
+}
+let pamusika: FakePamusika;
+
+const config = {
+  ...testConfig,
+  pamusika: {
+    url: 'https://pamusika.test',
+    anonKey: 'anon-key-for-tests-0123456789',
+    apiKey: 'secret-key-for-tests',
+    businessId: 36,
+    pollMinutes: 5,
+    publicUrl: 'https://snackify.test',
+  },
+};
+
+const as = (who: string) => {
+  const auth = { Authorization: `Bearer ${tokens[who]}` };
+  return {
+    get: (path: string) => request(app).get(path).set(auth),
+    post: (path: string, body: object = {}) => request(app).post(path).set(auth).send(body),
+    put: (path: string, body: object) => request(app).put(path).set(auth).send(body),
+  };
+};
+
+const samahOrder = (overrides: Partial<PamusikaOrder> = {}): PamusikaOrder => ({
+  id: '11111111-1111-4111-8111-111111111111',
+  businessId: 7,
+  businessName: 'Samah Valley',
+  items: [
+    { productName: 'Cooking Oil 2L', qty: 3, unit: 'each', recommendedPrice: 4.5 },
+    { productName: 'Rice 10kg', qty: 2, unit: 'bag', recommendedPrice: null },
+  ],
+  note: 'Deliver on Friday',
+  createdAt: new Date('2026-11-27T08:00:00Z'),
+  ...overrides,
+});
+
+async function sync() {
+  const response = await as('finance').post('/api/v1/pamusika/sync');
+  expect(response.status, JSON.stringify(response.body)).toBe(200);
+  return response.body;
+}
+
+async function match(productName: string, unit: string, productId: string) {
+  const response = await as('finance').put('/api/v1/pamusika/matches', {
+    productName,
+    unit,
+    productId,
+    unitId: units.pack,
+  });
+  expect(response.status, JSON.stringify(response.body)).toBe(200);
+  return response.body;
+}
+
+beforeEach(async () => {
+  await resetDatabase(pools.owner);
+  pamusika = new FakePamusika();
+  app = createApp(config, { db: pools.app, checkDatabase: async () => true, pamusika });
+  const users: [string, object][] = [
+    ['finance', { role: 'accounts' }],
+    ['store', { role: 'storekeeper' }],
+  ];
+  for (const [username, options] of users) {
+    await createTestUser(pools.app, { username, password: PASSWORD, ...options });
+    tokens[username] = await signIn(app, username, PASSWORD);
+  }
+  oil = await createTestProduct(pools.owner, {
+    sku: 'OIL-2L',
+    name: 'Cooking Oil',
+    flavour: 'Plain',
+    size: '2L',
+  });
+  rice = await createTestProduct(pools.owner, {
+    sku: 'RICE-10',
+    name: 'Rice',
+    flavour: 'White',
+    size: '10kg',
+  });
+  const { rows } = await pools.owner.query<{ id: string; code: string }>(
+    'SELECT id, code FROM units',
+  );
+  for (const unit of rows) units[unit.code] = unit.id;
+});
+afterAll(() => pools.close());
+
+describe('reading Pamusika orders', () => {
+  it('accepts numbers sent as text and refuses an order it cannot read', () => {
+    const [order] = parsePamusikaOrders([
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        business_id: '7',
+        business_name: 'Samah Valley',
+        items: [{ product_name: ' Rice ', qty: '2', unit: null }],
+        note: '',
+        created_at: '2026-11-27T08:00:00Z',
+      },
+    ]);
+    expect(order?.items).toEqual([
+      { productName: 'Rice', qty: 2, unit: '', recommendedPrice: null },
+    ]);
+    expect(order?.note).toBeNull();
+    expect(() => parsePamusikaOrders([{ id: 'x' }])).toThrow(/cannot read/);
+    expect(() => parsePamusikaOrders({})).toThrow(/list of orders/);
+  });
+});
+
+describe('orders from Pamusika', () => {
+  it('wait for products to be matched, then become a submitted order from the business', async () => {
+    pamusika.orders = [samahOrder()];
+    const first = await sync();
+    expect(first.result).toMatchObject({ fetched: 1, added: 1, ordersCreated: [] });
+    expect(first.status.waiting).toHaveLength(1);
+    expect(first.status.unmatched).toEqual([
+      { productName: 'Cooking Oil 2L', unit: 'each', orders: 1 },
+      { productName: 'Rice 10kg', unit: 'bag', orders: 1 },
+    ]);
+
+    // Fetching again adds nothing twice.
+    expect((await sync()).result).toMatchObject({ fetched: 1, added: 0 });
+
+    // Matching is by name and unit, ignoring case and spacing.
+    await match('cooking  oil 2l', 'EACH', oil);
+    const done = await match('Rice 10kg', 'bag', rice);
+    expect(done.ordersCreated).toHaveLength(1);
+    expect(done.status.waiting).toEqual([]);
+
+    const { body } = await as('finance').get('/api/v1/orders?status=SUBMITTED');
+    expect(body.orders).toHaveLength(1);
+    const order = (await as('finance').get(`/api/v1/orders/${body.orders[0].id}`)).body.order;
+    expect(order.organisation.name).toBe('Samah Valley');
+    expect(order.organisation.code).toBe('PAMUSIKA-7');
+    expect(order.requestedBy.fullName).toBe('Pamusika (automatic)');
+    expect(order.notes).toBe('From Pamusika: Samah Valley. Deliver on Friday');
+    expect(order.pamusika).toMatchObject({ businessName: 'Samah Valley', billStatus: 'NOT_DUE' });
+    expect(
+      order.lines.map((l: Record<string, unknown>) => [
+        (l.product as { id: string }).id,
+        l.requestedQuantity,
+        l.expectedUnitPrice,
+        l.maximumUnitPrice,
+        l.notes,
+      ]),
+    ).toEqual([
+      [oil, 3, '4.50', '4.50', 'Pamusika: 3 each Cooking Oil 2L'],
+      [rice, 2, '0.00', '9999999999.99', 'Pamusika: 2 bag Rice 10kg'],
+    ]);
+
+    // A second order from the same business uses the remembered matches and the same subsidiary.
+    pamusika.orders.push(samahOrder({ id: '22222222-2222-4222-8222-222222222222', note: null }));
+    expect((await sync()).result.ordersCreated).toHaveLength(1);
+    const { rows } = await pools.owner.query('SELECT count(*)::int AS n FROM pamusika_businesses');
+    expect(rows[0].n).toBe(1);
+  });
+
+  it('send the cost back once approved, with a receipt link that opens without signing in', async () => {
+    pamusika.orders = [
+      samahOrder({
+        items: [
+          { productName: 'Cooking Oil 2L', qty: 3, unit: 'each', recommendedPrice: 4.5 },
+          { productName: 'Rice 10kg', qty: 2.5, unit: 'bag', recommendedPrice: 20 },
+        ],
+      }),
+    ];
+    await sync();
+    await match('Cooking Oil 2L', 'each', oil);
+    await match('Rice 10kg', 'bag', rice);
+    const { body } = await as('finance').get('/api/v1/orders');
+    const order = (await as('finance').get(`/api/v1/orders/${body.orders[0].id}`)).body.order;
+    // Part of a unit is ordered as a whole one; the bill uses Pamusika's quantity.
+    expect(order.lines[1].requestedQuantity).toBe(3);
+
+    await as('finance').put(`/api/v1/orders/${order.id}/prices`, {
+      prices: [
+        { itemId: order.lines[0].id, actualUnitPrice: '4.40' },
+        { itemId: order.lines[1].id, actualUnitPrice: '19.99' },
+      ],
+    });
+    pamusika.down = true;
+    const approved = await as('finance').post(`/api/v1/orders/${order.id}/approve`);
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    expect(approved.body.order.pamusika).toMatchObject({
+      billStatus: 'FAILED',
+      billError: 'Pamusika could not be reached. Snackify will try again.',
+    });
+    const status = (await as('finance').get('/api/v1/pamusika')).body;
+    expect(status.unsentBills).toEqual([
+      expect.objectContaining({ orderNumber: order.orderNumber, billStatus: 'FAILED' }),
+    ]);
+
+    // The next fetch retries it.
+    pamusika.down = false;
+    expect((await sync()).result.billsSent).toBe(1);
+    expect(pamusika.bills).toHaveLength(1);
+    const bill = pamusika.bills[0] as PamusikaBill;
+    expect(bill).toMatchObject({
+      orderId: '11111111-1111-4111-8111-111111111111',
+      items: [
+        { productName: 'Cooking Oil 2L', qty: 3, unit: 'each', actualPrice: 4.4 },
+        { productName: 'Rice 10kg', qty: 2.5, unit: 'bag', actualPrice: 19.99 },
+      ],
+      totalAmount: 63.18, // 3 x 4.40 + 2.5 x 19.99 = 13.20 + 49.98 (49.975 rounded)
+    });
+    expect(bill.receiptUrl).toMatch(
+      /^https:\/\/snackify\.test\/api\/v1\/pamusika\/receipts\/[0-9a-f]{48}$/,
+    );
+    const after = (await as('finance').get(`/api/v1/orders/${order.id}`)).body.order;
+    expect(after.pamusika).toMatchObject({
+      billStatus: 'SENT',
+      billTotal: '63.18',
+      billError: null,
+    });
+
+    // Sending again does nothing: the bill went once.
+    const again = await as('finance').post(`/api/v1/pamusika/orders/${order.id}/send-bill`);
+    expect(again.body.sent).toBe(false);
+    expect(pamusika.bills).toHaveLength(1);
+
+    const receipt = await request(app).get(new URL(bill.receiptUrl as string).pathname);
+    expect(receipt.status).toBe(200);
+    expect(receipt.type).toBe('application/pdf');
+    expect((await request(app).get('/api/v1/pamusika/receipts/' + '0'.repeat(48))).status).toBe(
+      404,
+    );
+
+    for (const action of [
+      'pamusika.business_added',
+      'pamusika.product_matched',
+      'pamusika.bill_sent',
+    ]) {
+      expect(await auditEntries(pools.owner, action), action).not.toHaveLength(0);
+    }
+  });
+
+  it('are only for the Head Office staff who price orders; unreachable Pamusika is a 502', async () => {
+    expect((await as('store').get('/api/v1/pamusika')).status).toBe(403);
+    pamusika.down = true;
+    const response = await as('finance').post('/api/v1/pamusika/sync');
+    expect(response.status).toBe(502);
+    expect(response.body.error.code).toBe('PAMUSIKA_UNAVAILABLE');
+    expect((await as('finance').get('/api/v1/pamusika')).body.lastSyncError).toMatch(
+      /could not be reached/,
+    );
+  });
+
+  it('refuse a match to a unit the product does not have', async () => {
+    const response = await as('finance').put('/api/v1/pamusika/matches', {
+      productName: 'Rice',
+      unit: 'bag',
+      productId: rice,
+      unitId: units.case,
+    });
+    expect(response.status).toBe(400);
+  });
+});
