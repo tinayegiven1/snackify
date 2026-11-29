@@ -7,7 +7,8 @@
   Snackify (hidden as you type) and Snackify's business number in Pamusika. Writes them to
   /etc/snackify/snackify.env on the server (root only), restarts Snackify and checks it came
   back. The keys go to the server over SSH and are never printed or saved on this computer.
-  Run it again to replace them (e.g. after Pamusika gives a new key).
+  Run it again to replace them (e.g. after Pamusika gives a new key): press Enter at any
+  question to keep what the server already has.
 
   Run from the project folder:
     powershell -ExecutionPolicy Bypass -File deploy\vps\set-pamusika.ps1
@@ -24,25 +25,30 @@ function Read-Hidden([string]$prompt) {
     [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)).Trim()
 }
 
+Write-Host 'Press Enter at any question to keep the value the server already has.'
 $url = (Read-Host 'Pamusika address (e.g. https://abc.supabase.co)').Trim().TrimEnd('/')
-if ($url -notmatch '^https://[a-z0-9.-]+$') {
-  Write-Host 'That is not an address like https://abc.supabase.co' -ForegroundColor Red
+if ($url -and $url -notmatch '^https://[a-z0-9.-]+$') {
+  Write-Host 'That is not an address like https://abc.supabase.co (leave off /rest/v1/rpc/).' -ForegroundColor Red
   exit 1
 }
 $anon = Read-Hidden 'Pamusika public (anon) key (hidden)'
-if ($anon.Length -lt 20 -or $anon -match '\s') {
+if ($anon -and ($anon.Length -lt 20 -or $anon -match '\s')) {
   Write-Host 'That does not look like a Supabase key.' -ForegroundColor Red
   exit 1
 }
 $apiKey = Read-Hidden 'Pamusika secret API key for Snackify (hidden)'
-if ($apiKey.Length -lt 8 -or $apiKey -match '\s') {
+if ($apiKey -and ($apiKey.Length -lt 8 -or $apiKey -match '\s')) {
   Write-Host 'That does not look like an API key.' -ForegroundColor Red
   exit 1
 }
 $business = (Read-Host "Snackify's business number in Pamusika").Trim()
-if ($business -notmatch '^[0-9]{1,9}$') {
+if ($business -and $business -notmatch '^[0-9]{1,9}$') {
   Write-Host 'The business number is digits only, e.g. 36.' -ForegroundColor Red
   exit 1
+}
+if (-not ($url -or $anon -or $apiKey -or $business)) {
+  Write-Host 'Nothing to change.' -ForegroundColor Yellow
+  exit 0
 }
 
 # The values travel on the SSH connection's input, never on a command line.
@@ -53,9 +59,19 @@ IFS= read -r anon; anon=${anon%$'\r'}
 IFS= read -r key; key=${key%$'\r'}
 IFS= read -r business; business=${business%$'\r'}
 env=/etc/snackify/snackify.env
-sed -i '/^PAMUSIKA_URL=/d;/^PAMUSIKA_ANON_KEY=/d;/^PAMUSIKA_API_KEY=/d;/^PAMUSIKA_BUSINESS_ID=/d' "$env"
-printf 'PAMUSIKA_URL=%s\nPAMUSIKA_ANON_KEY=%s\nPAMUSIKA_API_KEY=%s\nPAMUSIKA_BUSINESS_ID=%s\n' \
-  "$url" "$anon" "$key" "$business" >> "$env"
+# An empty answer keeps the value already there.
+set_value() {
+  [ -n "$2" ] || return 0
+  sed -i "/^$1=/d" "$env"
+  printf '%s=%s\n' "$1" "$2" >> "$env"
+}
+set_value PAMUSIKA_URL "$url"
+set_value PAMUSIKA_ANON_KEY "$anon"
+set_value PAMUSIKA_API_KEY "$key"
+set_value PAMUSIKA_BUSINESS_ID "$business"
+for name in PAMUSIKA_URL PAMUSIKA_ANON_KEY PAMUSIKA_API_KEY PAMUSIKA_BUSINESS_ID; do
+  grep -q "^$name=" "$env" || { echo "$name is not set yet: give it this time."; exit 1; }
+done
 chmod 600 "$env"
 cd /opt/snackify
 docker compose -f deploy/vps/docker-compose.yml --env-file "$env" up -d app >/dev/null 2>&1
