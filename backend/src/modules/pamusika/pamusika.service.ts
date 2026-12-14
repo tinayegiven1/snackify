@@ -12,8 +12,9 @@ import { toBaseQuantity } from '../products/products.service.js';
 import { PamusikaError, type PamusikaClient, type PamusikaItem } from './pamusika-client.js';
 
 // Orders from Pamusika's businesses become submitted Snackify orders from a subsidiary that stands
-// for each business. Products are matched once by name and unit; an order whose products are not
-// all matched waits until they are. Once the Head Office approves an order at actual prices, the
+// for each business. Products are matched once by name and unit; a product Snackify does not have
+// yet is added as a new product and matched automatically (the Head Office can re-match it later).
+// Only an item whose product was switched off waits to be matched by hand. Once the Head Office approves an order at actual prices, the
 // cost goes back to Pamusika, which bills the business (retried until it is accepted).
 
 /** Lower case with single spaces: how names are compared. */
@@ -172,6 +173,116 @@ export function pamusikaService(pool: pg.Pool, config: AppConfig, client: Pamusi
     });
   }
 
+  /**
+   * The Snackify unit for a Pamusika unit ("box of 12" → box_of_12), added the first time it is
+   * seen. No unit, or one already switched off, means pack.
+   */
+  async function unitFor(db: pg.PoolClient, unit: string): Promise<string> {
+    const name = unit.trim().replace(/\s+/g, ' ').slice(0, 40).trim();
+    const code = matchKey(name)
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 20)
+      .replace(/_+$/, '');
+    if (/^[a-z][a-z0-9_]*$/.test(code)) {
+      await db.query(
+        'INSERT INTO units (code, name) VALUES ($1, $2) ON CONFLICT (code) DO NOTHING',
+        [code, name],
+      );
+      const { rows } = await db.query<{ id: string }>(
+        'SELECT id FROM units WHERE code = $1 AND is_active',
+        [code],
+      );
+      if (rows[0]) return rows[0].id;
+    }
+    const { rows } = await db.query<{ id: string }>('SELECT pack_unit_id() AS id');
+    return (rows[0] as { id: string }).id;
+  }
+
+  /** A SKU like PAM-COOKING-OIL-2L that no product has yet. */
+  async function freeSku(db: pg.PoolClient, productName: string): Promise<string> {
+    const base = `PAM-${productName.toUpperCase().replace(/[^A-Z0-9]+/g, '-')}`
+      .slice(0, 34)
+      .replace(/-+$/, '');
+    for (let n = 1; n < 100; n += 1) {
+      const sku = n === 1 ? base : `${base}-${n}`;
+      const { rowCount } = await db.query('SELECT 1 FROM products WHERE sku = $1', [sku]);
+      if (!rowCount) return sku;
+    }
+    return `PAM-${randomBytes(6).toString('hex').toUpperCase()}`;
+  }
+
+  /**
+   * Adds a Pamusika item as a Snackify product (named as Pamusika names it, sized by its unit)
+   * and remembers the match. A product with that name and size already in Snackify is used
+   * instead. One switched off stays off: the item then waits to be matched by hand.
+   */
+  async function addProduct(
+    db: pg.PoolClient,
+    item: PamusikaItem,
+    actor: PublicUser,
+  ): Promise<{ productId: string; unitId: string } | null> {
+    const name = item.productName.trim().replace(/\s+/g, ' ').slice(0, 100).trim();
+    if (!name) return null;
+    const size = item.unit.trim().replace(/\s+/g, ' ').slice(0, 40).trim() || 'Pack';
+    const flavour = 'Standard';
+    const { rows: existing } = await db.query<{
+      id: string;
+      base_unit_id: string;
+      is_active: boolean;
+    }>(
+      `SELECT id, base_unit_id, is_active FROM products
+       WHERE lower(name) = lower($1) AND lower(flavour) = lower($2) AND lower(size) = lower($3)`,
+      [name, flavour, size],
+    );
+    let product = existing[0] ? { id: existing[0].id, unitId: existing[0].base_unit_id } : null;
+    if (existing[0] && !existing[0].is_active) return null;
+    if (!product) {
+      const unitId = await unitFor(db, item.unit);
+      const sku = await freeSku(db, name);
+      const price = (item.recommendedPrice ?? 0).toFixed(2);
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO products (sku, name, flavour, size, default_price, base_unit_id)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [sku, name, flavour, size, price, unitId],
+      );
+      product = { id: (rows[0] as { id: string }).id, unitId };
+      await recordAudit(db, {
+        actorUserId: actor.id,
+        action: 'product.created',
+        entityType: 'product',
+        entityId: product.id,
+        details: { sku, name, flavour, size, defaultPrice: price, source: 'pamusika' },
+      });
+    }
+    await db.query(
+      `INSERT INTO pamusika_product_matches (name_key, unit_key, product_name, unit_name,
+                                             product_id, unit_id, matched_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (name_key, unit_key) DO UPDATE
+         SET product_name = EXCLUDED.product_name, unit_name = EXCLUDED.unit_name,
+             product_id = EXCLUDED.product_id, unit_id = EXCLUDED.unit_id,
+             matched_by = EXCLUDED.matched_by, matched_at = now()`,
+      [
+        matchKey(item.productName),
+        matchKey(item.unit),
+        item.productName.trim(),
+        item.unit.trim(),
+        product.id,
+        product.unitId,
+        actor.id,
+      ],
+    );
+    await recordAudit(db, {
+      actorUserId: actor.id,
+      action: 'pamusika.product_matched',
+      entityType: 'product',
+      entityId: product.id,
+      details: { productName: item.productName, unit: item.unit, automatic: true },
+    });
+    return { productId: product.id, unitId: product.unitId };
+  }
+
   /** Snackify order lines for a Pamusika order (items for the same product and unit merged). */
   function orderLines(
     items: PamusikaItem[],
@@ -228,10 +339,23 @@ export function pamusikaService(pool: pg.Pool, config: AppConfig, client: Pamusi
           );
           const order = rows[0];
           if (!order) return null;
+          const actor = await systemUser(db);
           const matches = await matchesFor(db, order.items);
+          // Products Snackify does not know yet are added (once each, even if listed twice).
+          for (const [index, item] of order.items.entries()) {
+            if (matches[index]) continue;
+            const earlier = order.items.findIndex(
+              (other, i) =>
+                i < index &&
+                matches[i] &&
+                matchKey(other.productName) === matchKey(item.productName) &&
+                matchKey(other.unit) === matchKey(item.unit),
+            );
+            matches[index] =
+              earlier >= 0 ? (matches[earlier] ?? null) : await addProduct(db, item, actor);
+          }
           if (matches.some((match) => match === null)) return null;
           const matched = matches as { productId: string; unitId: string }[];
-          const actor = await systemUser(db);
           const organisationId = await businessOrganisation(db, order, actor);
           const notes = [`From Pamusika: ${order.business_name}.`, order.note]
             .filter(Boolean)

@@ -151,24 +151,18 @@ describe('reading Pamusika orders', () => {
 });
 
 describe('orders from Pamusika', () => {
-  it('wait for products to be matched, then become a submitted order from the business', async () => {
-    pamusika.orders = [samahOrder()];
-    const first = await sync();
-    expect(first.result).toMatchObject({ fetched: 1, added: 1, ordersCreated: [] });
-    expect(first.status.waiting).toHaveLength(1);
-    expect(first.status.unmatched).toEqual([
-      { productName: 'Cooking Oil 2L', unit: 'each', orders: 1 },
-      { productName: 'Rice 10kg', unit: 'bag', orders: 1 },
-    ]);
-
-    // Fetching again adds nothing twice.
-    expect((await sync()).result).toMatchObject({ fetched: 1, added: 0 });
-
+  it('become a submitted order from the business, using the products matched by hand', async () => {
     // Matching is by name and unit, ignoring case and spacing.
     await match('cooking  oil 2l', 'EACH', oil);
-    const done = await match('Rice 10kg', 'bag', rice);
-    expect(done.ordersCreated).toHaveLength(1);
-    expect(done.status.waiting).toEqual([]);
+    await match('Rice 10kg', 'bag', rice);
+    pamusika.orders = [samahOrder()];
+    const first = await sync();
+    expect(first.result).toMatchObject({ fetched: 1, added: 1 });
+    expect(first.result.ordersCreated).toHaveLength(1);
+    expect(first.status.waiting).toEqual([]);
+
+    // Fetching again adds nothing twice.
+    expect((await sync()).result).toMatchObject({ fetched: 1, added: 0, ordersCreated: [] });
 
     const { body } = await as('finance').get('/api/v1/orders?status=SUBMITTED');
     expect(body.orders).toHaveLength(1);
@@ -198,6 +192,72 @@ describe('orders from Pamusika', () => {
     expect(rows[0].n).toBe(1);
   });
 
+  it('add the products Snackify does not have yet and order them straight away', async () => {
+    pamusika.orders = [
+      samahOrder({
+        items: [
+          { productName: 'Cooking Oil 2L', qty: 3, unit: 'each', recommendedPrice: 4.5 },
+          { productName: 'Sugar 2kg', qty: 1, unit: 'box of 12', recommendedPrice: null },
+          { productName: 'sugar  2KG', qty: 2, unit: 'Box of 12', recommendedPrice: 30 },
+        ],
+      }),
+    ];
+    await match('Cooking Oil 2L', 'each', oil);
+    const first = await sync();
+    expect(first.result.ordersCreated).toHaveLength(1);
+    expect(first.status.unmatched).toEqual([]);
+
+    const { rows: added } = await pools.owner.query(
+      `SELECT p.sku, p.name, p.flavour, p.size, p.default_price::text AS price, u.code AS unit
+       FROM products p JOIN units u ON u.id = p.base_unit_id
+       WHERE p.sku LIKE 'PAM-%'`,
+    );
+    // Sugar is added once, although Pamusika listed it twice; the oil was already matched.
+    expect(added).toEqual([
+      {
+        sku: 'PAM-SUGAR-2KG',
+        name: 'Sugar 2kg',
+        flavour: 'Standard',
+        size: 'box of 12',
+        price: '0.00',
+        unit: 'box_of_12',
+      },
+    ]);
+    const { body } = await as('finance').get('/api/v1/orders');
+    const order = (await as('finance').get(`/api/v1/orders/${body.orders[0].id}`)).body.order;
+    expect(order.lines.map((l: Record<string, unknown>) => l.requestedQuantity)).toEqual([3, 3]);
+    const matches = (await as('finance').get('/api/v1/pamusika/matches')).body.matches;
+    expect(matches).toContainEqual(
+      expect.objectContaining({
+        productName: 'Sugar 2kg',
+        unit: 'box of 12',
+        product: expect.objectContaining({ sku: 'PAM-SUGAR-2KG' }),
+        matchedBy: expect.objectContaining({ fullName: 'Pamusika (automatic)' }),
+      }),
+    );
+    expect(
+      (await auditEntries(pools.owner, 'product.created')).map(
+        (entry) => (entry.details as { source?: string }).source,
+      ),
+    ).toEqual(['pamusika']);
+
+    // A product the Head Office switches off is not added again: its items wait for a match.
+    await pools.owner.query(`UPDATE products SET is_active = false WHERE sku = 'PAM-SUGAR-2KG'`);
+    pamusika.orders = [
+      samahOrder({
+        id: '33333333-3333-4333-8333-333333333333',
+        items: [{ productName: 'Sugar 2kg', qty: 1, unit: 'box of 12', recommendedPrice: null }],
+      }),
+    ];
+    const waiting = await sync();
+    expect(waiting.result.ordersCreated).toEqual([]);
+    expect(waiting.status.unmatched).toEqual([
+      { productName: 'Sugar 2kg', unit: 'box of 12', orders: 1 },
+    ]);
+    const done = await match('Sugar 2kg', 'box of 12', rice);
+    expect(done.ordersCreated).toHaveLength(1);
+  });
+
   it('send the cost back once approved, with a receipt link that opens without signing in', async () => {
     pamusika.orders = [
       samahOrder({
@@ -207,9 +267,9 @@ describe('orders from Pamusika', () => {
         ],
       }),
     ];
-    await sync();
     await match('Cooking Oil 2L', 'each', oil);
     await match('Rice 10kg', 'bag', rice);
+    await sync();
     const { body } = await as('finance').get('/api/v1/orders');
     const order = (await as('finance').get(`/api/v1/orders/${body.orders[0].id}`)).body.order;
     // Part of a unit is ordered as a whole one; the bill uses Pamusika's quantity.

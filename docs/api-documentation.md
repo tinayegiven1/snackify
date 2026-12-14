@@ -983,9 +983,14 @@ Snackify. With `PAMUSIKA_URL`, `PAMUSIKA_ANON_KEY`, `PAMUSIKA_API_KEY` and
 `PAMUSIKA_POLL_MINUTES` (default 5):
 
 1. Each Pamusika business becomes a subsidiary the first time it orders (code `PAMUSIKA-<id>`).
-2. Pamusika names products in words. The Head Office matches each name and unit once to a
-   Snackify product and unit (ignoring case and spacing); an order waits until all its products
-   are matched.
+2. Pamusika names products in words. Each name and unit is matched once to a Snackify product
+   and unit (ignoring case and spacing) and remembered. A name and unit not matched yet is added
+   as a product: name as Pamusika gives it, flavour `Standard`, size and base unit from
+   Pamusika's unit (e.g. `box of 12` → unit `box_of_12`; none given: `Pack`), default price the
+   recommended price (or 0.00), SKU `PAM-<NAME>` (audit `product.created` with
+   `source: "pamusika"`). A product already named and sized like that is used instead. The Head
+   Office can re-match a name to another product with `PUT /matches` (later orders only). If
+   the product was switched off, the order waits until the name is matched by hand.
 3. The order then becomes a **submitted** order from that subsidiary, requested by the inactive
    user "Pamusika (automatic)". Each line's expected and maximum price is Pamusika's
    recommended price (none given: 0.00 and no maximum); a part quantity (2.5) is ordered as a
