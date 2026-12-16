@@ -182,7 +182,7 @@ describe('orders from Pamusika', () => {
       ]),
     ).toEqual([
       [oil, 3, '4.50', '4.50', 'Pamusika: 3 each Cooking Oil 2L'],
-      [rice, 2, '0.00', '9999999999.99', 'Pamusika: 2 bag Rice 10kg'],
+      [rice, 2, '0.00', '999999.99', 'Pamusika: 2 bag Rice 10kg'],
     ]);
 
     // A second order from the same business uses the remembered matches and the same subsidiary.
@@ -335,6 +335,22 @@ describe('orders from Pamusika', () => {
     ]) {
       expect(await auditEntries(pools.owner, action), action).not.toHaveLength(0);
     }
+  });
+
+  it('list orders with large unpriced lines without overflowing their totals', async () => {
+    await match('Rice 10kg', 'bag', rice);
+    pamusika.orders = [
+      samahOrder({
+        items: [
+          { productName: 'Rice 10kg', qty: 5000, unit: 'bag', recommendedPrice: null },
+          { productName: 'Salt 1kg', qty: 900, unit: 'each', recommendedPrice: null },
+        ],
+      }),
+    ];
+    expect((await sync()).result.ordersCreated).toHaveLength(1);
+    const list = await as('finance').get('/api/v1/orders');
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(list.body.orders[0].maximumTotal).toBe('5899999941.00'); // 5900 x 999999.99
   });
 
   it('are only for the Head Office staff who price orders; unreachable Pamusika is a 502', async () => {

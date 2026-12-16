@@ -20,8 +20,11 @@ import { PamusikaError, type PamusikaClient, type PamusikaItem } from './pamusik
 /** Lower case with single spaces: how names are compared. */
 export const matchKey = (text: string) => text.trim().toLowerCase().replace(/\s+/g, ' ');
 
-/** The maximum price when Pamusika gives no price: no limit in practice (numeric(12, 2)). */
-const NO_LIMIT = '9999999999.99';
+/**
+ * The maximum price when Pamusika gives no price: no limit in practice, yet small enough that a
+ * line of up to 1,000,000 units still fits its numeric(14, 2) total.
+ */
+export const NO_LIMIT = '999999.99';
 /** Bills are retried automatically this many times; after that only by hand. */
 const AUTO_RETRIES = 20;
 

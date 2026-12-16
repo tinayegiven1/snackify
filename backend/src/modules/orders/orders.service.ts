@@ -155,11 +155,12 @@ const SUMMARY_SELECT = `
   JOIN users rb ON rb.id = o.requested_by
   CROSS JOIN LATERAL (
     SELECT count(*)::int AS line_count,
-           COALESCE(sum(i.expected_line_total), 0)::numeric(14, 2)::text AS expected_total,
-           COALESCE(sum(i.maximum_line_total), 0)::numeric(14, 2)::text AS maximum_total,
+           -- Room for many large lines: a sum can exceed one line's numeric(14, 2).
+           COALESCE(sum(i.expected_line_total), 0)::numeric(20, 2)::text AS expected_total,
+           COALESCE(sum(i.maximum_line_total), 0)::numeric(20, 2)::text AS maximum_total,
            CASE WHEN count(*) > 0 AND bool_and(i.actual_unit_price IS NOT NULL)
                 THEN (sum(i.actual_line_total) + o.tax_amount - o.discount_amount)
-                       ::numeric(14, 2)::text END AS actual_total,
+                       ::numeric(20, 2)::text END AS actual_total,
            COALESCE(bool_or(i.price_exception), false) AS price_exception
     FROM order_items i WHERE i.order_id = o.id
   ) t`;

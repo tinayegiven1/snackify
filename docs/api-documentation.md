@@ -993,8 +993,8 @@ Snackify. With `PAMUSIKA_URL`, `PAMUSIKA_ANON_KEY`, `PAMUSIKA_API_KEY` and
    the product was switched off, the order waits until the name is matched by hand.
 3. The order then becomes a **submitted** order from that subsidiary, requested by the inactive
    user "Pamusika (automatic)". Each line's expected and maximum price is Pamusika's
-   recommended price (none given: 0.00 and no maximum); a part quantity (2.5) is ordered as a
-   whole unit (3), and the line's notes keep Pamusika's wording. Items for the same product and
+   recommended price (none given: 0.00 and a maximum of 999999.99, i.e. no limit in
+   practice); a part quantity (2.5) is ordered as a whole unit (3), and the line's notes keep Pamusika's wording. Items for the same product and
    unit are merged.
 4. The Head Office prices and approves it as usual. Approving sends the cost back to Pamusika
    (`snackify_fulfill_order`): each item at its line's actual price, Pamusika's quantity, the

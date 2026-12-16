@@ -1695,7 +1695,7 @@ class FakeBackend {
             'requestedQuantity': (item['qty'] as num).ceil(),
             'expectedUnitPrice': (item['recommendedPrice'] as num?)?.toStringAsFixed(2) ?? '0.00',
             'maximumUnitPrice':
-                (item['recommendedPrice'] as num?)?.toStringAsFixed(2) ?? '9999999999.99',
+                (item['recommendedPrice'] as num?)?.toStringAsFixed(2) ?? '999999.99',
             'actualUnitPrice': null,
             'notes': 'Pamusika: ${item['qty']} ${item['unit']} ${item['productName']}',
           },
