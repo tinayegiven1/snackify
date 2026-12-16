@@ -81,6 +81,14 @@ const samahOrder = (overrides: Partial<PamusikaOrder> = {}): PamusikaOrder => ({
   ...overrides,
 });
 
+const rawOrder = {
+  id: '11111111-1111-4111-8111-111111111111',
+  business_id: 7,
+  business_name: 'Samah Valley',
+  note: null,
+  created_at: '2026-11-27T08:00:00Z',
+};
+
 async function sync() {
   const response = await as('finance').post('/api/v1/pamusika/sync');
   expect(response.status, JSON.stringify(response.body)).toBe(200);
@@ -146,7 +154,33 @@ describe('reading Pamusika orders', () => {
     ]);
     expect(order?.note).toBeNull();
     expect(() => parsePamusikaOrders([{ id: 'x' }])).toThrow(/cannot read/);
+    expect(() =>
+      parsePamusikaOrders([{ ...rawOrder, items: [{ product_name: 'Rice', qty: 'lots' }] }]),
+    ).toThrow(/cannot read/);
     expect(() => parsePamusikaOrders({})).toThrow(/list of orders/);
+  });
+
+  it('leaves out items with a quantity of zero or less, and orders with nothing left', () => {
+    const orders = parsePamusikaOrders([
+      {
+        ...rawOrder,
+        items: [
+          { product_name: 'Rice', qty: 0, unit: 'bag' },
+          { product_name: 'Salt', qty: '2', unit: 'each' },
+          { product_name: 'Sugar', qty: -1, unit: 'each' },
+          { product_name: 'Oil', qty: '0.00', unit: 'each' },
+        ],
+      },
+      {
+        ...rawOrder,
+        id: '22222222-2222-4222-8222-222222222222',
+        items: [{ product_name: 'Rice', qty: '0', unit: 'bag' }],
+      },
+    ]);
+    expect(orders).toHaveLength(1);
+    expect(orders[0]?.items).toEqual([
+      { productName: 'Salt', qty: 2, unit: 'each', recommendedPrice: null },
+    ]);
   });
 });
 

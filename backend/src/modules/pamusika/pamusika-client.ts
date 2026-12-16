@@ -49,7 +49,8 @@ const numberLike = z
 
 const itemSchema = z.object({
   product_name: z.string().trim().min(1),
-  qty: numberLike.pipe(z.number().positive()),
+  // Zero or less is read, then left out: only items with something to order are received.
+  qty: numberLike,
   unit: z
     .string()
     .nullish()
@@ -66,10 +67,13 @@ const orderSchema = z.object({
   created_at: z.coerce.date(),
 });
 
-/** Turns Pamusika's answer into orders; an order it cannot read is reported, not skipped. */
+/**
+ * Turns Pamusika's answer into orders; an order it cannot read is reported, not skipped. Items
+ * with a quantity of zero or less are left out, and an order with nothing left is not received.
+ */
 export function parsePamusikaOrders(body: unknown): PamusikaOrder[] {
   if (!Array.isArray(body)) throw new PamusikaError('Pamusika did not send a list of orders.');
-  return body.map((raw, index) => {
+  const orders = body.map((raw, index) => {
     const parsed = orderSchema.safeParse(raw);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -83,16 +87,19 @@ export function parsePamusikaOrders(body: unknown): PamusikaOrder[] {
       id: order.id,
       businessId: order.business_id,
       businessName: order.business_name,
-      items: order.items.map((item) => ({
-        productName: item.product_name,
-        qty: item.qty,
-        unit: item.unit,
-        recommendedPrice: item.recommended_price ?? null,
-      })),
+      items: order.items
+        .filter((item) => item.qty > 0)
+        .map((item) => ({
+          productName: item.product_name,
+          qty: item.qty,
+          unit: item.unit,
+          recommendedPrice: item.recommended_price ?? null,
+        })),
       note: order.note?.trim() || null,
       createdAt: order.created_at,
     };
   });
+  return orders.filter((order) => order.items.length > 0);
 }
 
 export function supabasePamusikaClient(

@@ -980,7 +980,8 @@ Audit actions: `order.created`, `order.updated`, `order.submitted`, `order.revie
 Pamusika (the groceries app) lets its businesses (Samah Valley, Chiwitsi, …) order through
 Snackify. With `PAMUSIKA_URL`, `PAMUSIKA_ANON_KEY`, `PAMUSIKA_API_KEY` and
 `PAMUSIKA_BUSINESS_ID` set, the server fetches Pamusika's waiting orders every
-`PAMUSIKA_POLL_MINUTES` (default 5):
+`PAMUSIKA_POLL_MINUTES` (default 5). Only items with a quantity above zero are received: the
+others are left out (not ordered and not billed), and an order with none is not received.
 
 1. Each Pamusika business becomes a subsidiary the first time it orders (code `PAMUSIKA-<id>`).
 2. Pamusika names products in words. Each name and unit is matched once to a Snackify product
