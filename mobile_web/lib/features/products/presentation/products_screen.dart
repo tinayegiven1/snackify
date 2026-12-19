@@ -10,6 +10,7 @@ import '../../../shared/widgets/ui_kit.dart';
 import '../../catalogue/data/catalogue_repository.dart';
 import '../data/products_repository.dart';
 import '../domain/product.dart';
+import 'duplicate_products_screen.dart';
 import 'product_form_screen.dart';
 import 'scan_product.dart';
 
@@ -110,6 +111,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
       context,
     ).showSnackBar(SnackBar(content: Text('Saved ${saved.description}')));
     _load();
+  }
+
+  Future<void> _openDuplicates() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => DuplicateProductsScreen(repository: widget.repository)),
+    );
+    if (mounted) _load();
   }
 
   /// Finds a product by scanning its pack: admins go straight to it; others see it listed.
@@ -228,10 +236,24 @@ class _ProductsScreenState extends State<ProductsScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 16, 8),
-            child: Text(
-              count,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: SnackifyColors.muted),
+            padding: const EdgeInsets.fromLTRB(20, 0, 8, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    count,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: SnackifyColors.muted),
+                  ),
+                ),
+                if (widget.canEdit)
+                  TextButton.icon(
+                    onPressed: _openDuplicates,
+                    icon: const Icon(Icons.content_copy_outlined, size: 18),
+                    label: const Text('Duplicates'),
+                  ),
+              ],
             ),
           ),
           Expanded(

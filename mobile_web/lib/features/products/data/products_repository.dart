@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../../core/network/api_client.dart';
+import '../domain/duplicate_product.dart';
 import '../domain/product.dart';
 
 class ProductPage {
@@ -65,6 +66,27 @@ class ProductsRepository {
       ],
     });
     return Product.fromJson(body['product'] as Map<String, dynamic>);
+  }
+
+  /// Active products whose names look alike, in groups (admins).
+  Future<List<List<DuplicateProduct>>> duplicates() async {
+    final body = await _api.getJson('/api/v1/products/duplicates');
+    return [
+      for (final group in body['groups'] as List)
+        [for (final item in group as List) DuplicateProduct.fromJson(item as Map<String, dynamic>)],
+    ];
+  }
+
+  /// Deletes (switches off) products, each replaced by a kept one: {productId: keptId}.
+  /// Returns how many were deleted.
+  Future<int> removeDuplicates(Map<String, String> replacements) async {
+    final body = await _api.postJson('/api/v1/products/duplicates/remove', {
+      'remove': [
+        for (final MapEntry(key: productId, value: replacementId) in replacements.entries)
+          {'productId': productId, 'replacementId': replacementId},
+      ],
+    });
+    return body['removed'] as int;
   }
 
   /// The product with exactly this barcode. Throws [ApiException] with code BARCODE_NOT_FOUND

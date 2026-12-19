@@ -333,6 +333,48 @@ class FakeBackend {
 
   static const packUnit = {'id': 'unit-pack', 'code': 'pack', 'name': 'Pack'};
 
+  /// Stock on hand per product id, for the duplicates screen (a product with stock stays).
+  final Map<String, int> productStock = {};
+
+  /// Like the server's duplicate search, simplified: active products with the same letters and
+  /// digits in their names.
+  http.Response _duplicateProducts(http.Request request) {
+    if (!can('product.manage')) {
+      return _error(403, 'FORBIDDEN', 'Your role does not allow this action.');
+    }
+    String key(Map<String, Object?> p) =>
+        (p['name'] as String).toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
+    if (request.method == 'GET') {
+      final groups = <String, List<Map<String, Object?>>>{};
+      for (final product in products.where((p) => p['isActive'] == true)) {
+        groups.putIfAbsent(key(product), () => []).add(product);
+      }
+      return _json(200, {
+        'groups': [
+          for (final group in groups.values.where((g) => g.length > 1))
+            [
+              for (final p in group)
+                {
+                  for (final field in ['id', 'sku', 'name', 'flavour', 'size', 'defaultPrice'])
+                    field: p[field],
+                  'baseUnit': {'code': 'pack', 'name': 'Pack'},
+                  'stockOnHand': productStock[p['id']] ?? 0,
+                  'orderLines': 0,
+                  'pamusikaNames': <String>[],
+                  'fromPamusika': (p['sku'] as String).startsWith('PAM-'),
+                },
+            ],
+        ],
+      });
+    }
+    final body = jsonDecode(request.body) as Map<String, dynamic>;
+    final remove = (body['remove'] as List).cast<Map<String, dynamic>>();
+    for (final item in remove) {
+      products.firstWhere((p) => p['id'] == item['productId'])['isActive'] = false;
+    }
+    return _json(200, {'removed': remove.length});
+  }
+
   /// Suppliers, categories, warehouses and units, as the catalogue API lists them.
   final Map<String, List<Map<String, Object?>>> catalogue = {
     'suppliers': [],
@@ -443,6 +485,7 @@ class FakeBackend {
     if (path.startsWith('/api/v1/purchases')) return _purchases(request);
     if (path.startsWith('/api/v1/orders')) return _orders(request);
     if (path.startsWith('/api/v1/pamusika')) return _pamusika(request);
+    if (path.startsWith('/api/v1/products/duplicates')) return _duplicateProducts(request);
     if (request.method == 'GET' && RegExp(r'^/api/v1/products/[^/]+$').hasMatch(path)) {
       final product = products.where((p) => path.endsWith('/${p['id']}')).firstOrNull;
       return product == null

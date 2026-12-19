@@ -19,6 +19,7 @@ export type AuditAction =
   | 'product.created'
   | 'product.updated'
   | 'product.barcode_assigned'
+  | 'product.merged'
   | 'stock.opening_balance'
   | 'stock.adjusted'
   | 'customer.created'

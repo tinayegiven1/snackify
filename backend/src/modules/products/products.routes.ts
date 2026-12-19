@@ -6,6 +6,7 @@ import { AppError } from '../../utils/app-error.js';
 import { moneySchema, optionalText, parseIdParam } from '../../utils/schemas.js';
 import { parseBody } from '../../utils/validation.js';
 import { asEan13 } from '../../utils/ean13.js';
+import { listDuplicateProducts, removeDuplicateProducts } from './duplicates.service.js';
 import { LABEL_SHEET, renderLabelsPdf } from './labels-pdf.js';
 import {
   assignInternalBarcode,
@@ -162,6 +163,17 @@ function parseScannedBarcode(value: unknown): string {
   return barcode;
 }
 
+const removeDuplicatesSchema = z.object({
+  remove: z
+    .array(z.object({ productId: z.uuid(), replacementId: z.uuid() }))
+    .min(1, 'Choose at least one product to remove')
+    .max(500)
+    .refine(
+      (items) => new Set(items.map((item) => item.productId)).size === items.length,
+      'A product is listed twice',
+    ),
+});
+
 /** Product catalogue. Every signed-in user can view it; only admins can change it (spec 5). */
 export function productsRouter(db: pg.Pool): Router {
   const router = Router();
@@ -175,6 +187,17 @@ export function productsRouter(db: pg.Pool): Router {
   /** Finds the product a scanned barcode belongs to (spec 6.7). */
   router.get('/barcode/:barcode', async (req, res) => {
     res.json({ product: await findProductByBarcode(db, parseScannedBarcode(req.params.barcode)) });
+  });
+
+  /** Active products whose names look alike, in groups, to keep some and remove the rest. */
+  router.get('/duplicates', requirePermission('product.manage'), async (_req, res) => {
+    res.json({ groups: await listDuplicateProducts(db) });
+  });
+
+  /** Removes products in favour of kept ones: switched off, Pamusika names moved across. */
+  router.post('/duplicates/remove', requirePermission('product.manage'), async (req, res) => {
+    const { remove } = parseBody(removeDuplicatesSchema, req.body);
+    res.json(await removeDuplicateProducts(db, remove, getAuth(res).user.id));
   });
 
   router.get('/:id', async (req, res) => {

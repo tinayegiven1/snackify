@@ -468,6 +468,27 @@ conversions. `baseQuantity` is a whole number of base units, 2–100,000; the ba
 cannot be listed. Quantities entered in a unit are converted exactly (3 cartons = 72 packs);
 a unit without a conversion is refused.
 
+### Duplicate products (`product.manage`)
+
+`GET /api/v1/products/duplicates` lists active products whose names look alike, as
+`{ "groups": [[product, …], …] }` (only groups of two or more). Names match when their letters
+and digits are the same ignoring case (`U-Fresh Maheu` / `U Fresh Maheu`), when one starts with
+the other (`Handy Andy` / `Handy Andy (single)`), or when they are two letters or fewer apart
+(`Groria` / `Gloria`). Each product: `id`, `sku`, `name`, `flavour`, `size`, `defaultPrice`,
+`baseUnit` (`code`, `name`), `stockOnHand`, `orderLines`, `pamusikaNames` (the Pamusika names
+that order it) and `fromPamusika` (added automatically from a Pamusika order).
+
+`POST /api/v1/products/duplicates/remove` with
+`{ "remove": [{ "productId": "…", "replacementId": "…" }] }` removes each product in favour of
+the one kept in its place, all or nothing. Products are never deleted (orders, stock and
+invoices refer to them): a removed product is switched off, and the Pamusika names it stood for
+move to the kept product, in its base unit. **200 OK** with `{ "removed": 2 }`. Audit
+`product.merged` per product.
+
+- **409** `PRODUCT_HAS_STOCK`: a product still has stock on hand (move or write it off first).
+- **400** `VALIDATION_ERROR`: a product kept in its own place, a kept product that is itself
+  being removed or is switched off, a product already removed, or one listed twice.
+
 ### Barcodes (spec 6.7)
 
 A barcode identifies a product variation; it does not prove how many packs are physically
